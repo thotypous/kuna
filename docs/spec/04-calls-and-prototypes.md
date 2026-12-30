@@ -9657,7 +9657,8 @@ common shape there.
 Hexagon returns eight bytes in one register, `R1R0`, whose halves carry the first two
 arguments. A tail call that also reads R0 and R1 makes heritage split it, and the RETURN
 reads both halves joined in a temporary (`joined_result`). It is the callee's result when
-one call created both halves and they are joined in the register's own order.
+one call created both halves, they are joined in the register's own order, and each half
+is a register that can carry one of that call's arguments.
 
 A return the callee's recovery put in a register pair (x86-64 `rdx:rax`, i386
 `edx:eax`, ARM `r1:r0`) is stated as a join, and is claimed register by

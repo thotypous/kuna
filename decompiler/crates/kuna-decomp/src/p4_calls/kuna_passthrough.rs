@@ -2282,7 +2282,9 @@ fn creating_call(data: &Funcdata, def: &crate::op::PcodeOp) -> Option<OpId> {
 ///
 /// Hexagon returns up to eight bytes in the register `R1R0`, whose halves carry the
 /// first two arguments. Where the call also reads `R0` and `R1`, heritage splits the
-/// range, and the RETURN reads the call's result as a concatenation.
+/// range, and the RETURN reads the call's result as a concatenation. Halves that carry
+/// no argument have another reason: x86-64's `RAX` splits where an earlier call's `EAX`
+/// is read, and many such callers are `void`.
 fn joined_result(data: &Funcdata, piece: &crate::op::PcodeOp, addr: &Address, size: int4) -> Option<OpId> {
     let (high, low) = (data.vbank().get(piece.get_in(0)?)?, data.vbank().get(piece.get_in(1)?)?);
     let (first, second) = if addr.get_space()?.is_big_endian() { (high, low) } else { (low, high) };
@@ -2291,7 +2293,9 @@ fn joined_result(data: &Funcdata, piece: &crate::op::PcodeOp, addr: &Address, si
         && first.get_size() + second.get_size() == size;
     let call = |v: &crate::varnode::Varnode| creating_call(data, data.obank().get(v.get_def()?)?);
     let made = call(first).filter(|_| adjacent)?;
-    (call(second) == Some(made)).then_some(made)
+    let proto = data.get_call_specs(data.get_call_specs_index(made)?).proto();
+    let argument = |v: &crate::varnode::Varnode| proto.possible_input_param(v.get_addr(), v.get_size());
+    (call(second) == Some(made) && argument(first) && argument(second)).then_some(made)
 }
 
 /// The operation producing a return trial, through incidental self-copies.
