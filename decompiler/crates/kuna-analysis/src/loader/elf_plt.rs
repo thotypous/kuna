@@ -416,6 +416,7 @@ fn decode_plt_section(
         Architecture::Riscv64 | Architecture::Riscv32 => {
             decode_riscv(vma, data, map, out, named_got)
         }
+        Architecture::Hexagon if file.is_little_endian() => decode_hexagon(vma, data, map, out, named_got),
         Architecture::Sparc | Architecture::Sparc32Plus | Architecture::Sparc64 => {
             decode_sparc(vma, data, if file.is_64() { 32 } else { 12 }, map, out, named_got)
         }
@@ -879,6 +880,44 @@ fn decode_riscv(
             .wrapping_add(lo12 as i64 as u64);
         record(auipc_addr, got, map, out, named_got);
         off += 16; // skip the rest of the 16-byte veneer
+    }
+}
+
+/// Hexagon import stub, as lld and the Qualcomm linker write it:
+/// ```text
+///     { r14 = add(pc, ##got) }    ; an extender word, then the low six bits
+///     { r28 = memw(r14) }
+///     { jumpr r28 }
+/// ```
+/// The offset counts from the packet, which is the stub's entry. Bits 14 and 15
+/// of a word place the packet ends. They must be exactly these three packets: a
+/// load or jump in the packet of the write before it reads the old register, and
+/// an extender that ends its packet extends nothing.
+fn decode_hexagon(
+    vma: u64,
+    data: &[u8],
+    map: &HashMap<u64, Vec<u8>>,
+    out: &mut Vec<PltSym>,
+    named_got: &mut HashSet<u64>,
+) {
+    let word = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut at = 0usize;
+    while let (Some(extender), Some(add), Some(load), Some(jump)) =
+        (word(at), word(at + 4), word(at + 8), word(at + 12))
+    {
+        let stub = extender & 0xf000_c000 == 0x0000_4000
+            && add & 0xffff_e07f == 0x6a49_c00e
+            && load == 0x918e_c01c
+            && jump == 0x529c_c000;
+        if !stub {
+            at += 4;
+            continue;
+        }
+        let high = ((extender >> 16) & 0xfff) << 20 | (extender & 0x3fff) << 6;
+        let entry = vma.wrapping_add(at as u64);
+        let got = (entry as u32).wrapping_add(high | (add >> 7) & 0x3f);
+        record(entry, u64::from(got), map, out, named_got);
+        at += 16;
     }
 }
 
@@ -1744,6 +1783,65 @@ mod tests {
         assert_eq!(out2.len(), 1);
         assert_eq!(out2[0].addr, auipc_addr);
         assert_eq!(out2[0].name, b"write".to_vec());
+    }
+
+    /// Two stubs of different linkers behind a resolver header, one with a slot
+    /// below it, and a jump through another register, which is no stub.
+    #[test]
+    fn hexagon_plt_decode() {
+        let words = |ws: &[u32]| ws.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let mut data = words(&[0x0000_4802, 0x6a49_cc1c, 0xe29c_420e, 0x919c_404f, 0x919c_c03c, 0x8c0e_420e, 0x529c_c000, 0x5400_db0c]);
+        data.extend(words(&[0x0000_7f09, 0x6a49_dc0e, 0x918e_c01c, 0x529c_c000]));
+        data.extend(words(&[0x0fff_7fff, 0x6a49_de0e, 0x918e_c01c, 0x529c_c000]));
+        data.extend(words(&[0x0000_7f09, 0x6a49_dc0e, 0x918e_c01c, 0x529b_c000]));
+        let vma = 0x190a0u64;
+        // 0xfc278 past the first stub, 4 before the second.
+        let map: HashMap<u64, Vec<u8>> = [(0x115338, b"first".to_vec()), (0x190cc, b"second".to_vec()), (0x115358, b"none".to_vec())].into();
+        let mut out = Vec::new();
+        decode_hexagon(vma, &data, &map, &mut out, &mut HashSet::new());
+        let found: Vec<_> = out.iter().map(|s| (s.addr, s.name.as_slice())).collect();
+        assert_eq!(found, [(0x190c0, &b"first"[..]), (0x190d0, &b"second"[..])]);
+    }
+
+    /// The slot is right in every case. Only the packets that a linker writes are a
+    /// stub: every other setting of a word's packet bits, and a stub cut short by one
+    /// to four words, names nothing.
+    #[test]
+    fn hexagon_plt_needs_the_packets_of_the_linker() {
+        const STUB: [u32; 4] = [0x0000_7f09, 0x6a49_dc0e, 0x918e_c01c, 0x529c_c000];
+        let map: HashMap<u64, Vec<u8>> = [(0x115338, b"first".to_vec())].into();
+        let names = |words: &[u32]| {
+            let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut out = Vec::new();
+            decode_hexagon(0x190c0, &data, &map, &mut out, &mut HashSet::new());
+            out.len()
+        };
+        assert_eq!(names(&STUB), 1);
+        for at in 0..STUB.len() {
+            assert_eq!(names(&STUB[..at]), 0, "{at} words");
+            for bits in (0..4u32).map(|b| b << 14).filter(|&b| b != STUB[at] & 0xc000) {
+                let mut words = STUB;
+                words[at] = words[at] & !0xc000 | bits;
+                assert_eq!(names(&words), 0, "word {at} with packet bits {bits:#x}");
+            }
+        }
+    }
+
+    /// The decoder and the language are little-endian.
+    #[test]
+    fn a_big_endian_hexagon_elf_has_no_stubs_or_language() {
+        let stub: Vec<u8> =
+            [0x0000_7f09u32, 0x6a49_dc0e, 0x918e_c01c, 0x529c_c000].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let map: HashMap<u64, Vec<u8>> = [(0x115338, b"first".to_vec())].into();
+        for (endian, tag, stubs) in [(object::Endianness::Little, "LE", 1), (object::Endianness::Big, "BE", 0)] {
+            let bytes = object::write::Object::new(object::BinaryFormat::Elf, Architecture::Hexagon, endian).write().unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            let mut out = Vec::new();
+            decode_plt_section(&file, 0x190c0, &stub, None, &map, &mut out, &mut HashSet::new());
+            assert_eq!(out.len(), stubs, "{tag}");
+            let language = crate::loadimage_object::compose_language_id(Architecture::Hexagon, tag, None);
+            assert_eq!(language.is_some(), stubs == 1, "{tag}");
+        }
     }
 
     #[test]

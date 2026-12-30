@@ -6,6 +6,9 @@ use object::{
     SymbolKind,
 };
 
+/// Not named by the `object` crate.
+const R_HEX_JMP_SLOT: u32 = 34;
+
 /// The function pointer relocations handled by the PLT decoders.
 pub(crate) fn pointer_relocation(arch: Architecture, kind: u32) -> bool {
     match arch {
@@ -16,6 +19,7 @@ pub(crate) fn pointer_relocation(arch: Architecture, kind: u32) -> bool {
         Architecture::Sparc | Architecture::Sparc32Plus | Architecture::Sparc64 => {
             kind == elf::R_SPARC_JMP_SLOT
         }
+        Architecture::Hexagon => kind == R_HEX_JMP_SLOT,
         _ => crate::loader::kuna_dynrelocs::reloc_triple(arch)
             .is_some_and(|(_, glob, jump)| kind == glob || kind == jump),
     }

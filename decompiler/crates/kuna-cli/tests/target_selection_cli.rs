@@ -36,6 +36,16 @@ fn successful(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Built by clang and lld from `plt_hexagon.s`.
+#[test]
+fn a_hexagon_elf_needs_no_target_and_names_its_imports() {
+    let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/plt_hexagon.so");
+    let found = successful(run("decompile", &path, &["caller"]));
+    assert!(found.contains("first(") && found.contains("second(") && !found.contains("sub_"), "{found}");
+    let stated = successful(run("decompile", &path, &["caller", "--target", "Hexagon:LE:32:default"]));
+    assert_eq!(found, stated);
+}
+
 #[test]
 fn inferred_thumb_metadata_preserves_explicit_x86_decoder() {
     let source = std::fs::read(
