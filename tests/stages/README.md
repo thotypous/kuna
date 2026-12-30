@@ -1889,6 +1889,10 @@ or as a register its body only stores. The wrapper still takes the pointer in
 argument registers apart. Before, it printed `bits_tail(void)` and
 `sst_tail(void)` and passed nothing, with one pass.
 
+`kuna-passthrough-pairresult-hexagon.xml` checks a Hexagon tail call that returns eight bytes in
+`R1R0`, whose halves also carry the arguments. The wrapper returns the callee's result, where it
+was `void`.
+
 `kuna-passthrough-overstated-arm.xml` checks two Cortex-M wrappers of a callee
 whose recovered prototype names four registers, of which its body reads two:
 a tail call and ChibiOS's lock, call, unlock shape. The callee's alignment pad

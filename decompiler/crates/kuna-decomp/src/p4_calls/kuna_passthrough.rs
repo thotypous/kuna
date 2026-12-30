@@ -2257,19 +2257,41 @@ pub fn returns_tail_result(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
     if !data.get_arch().pass_through {
         return false;
     }
-    let Some(v) = data.vbank().get(vn) else { return false };
-    if v.get_addr() != addr || v.get_size() != size {
-        return false;
-    }
+    let Some(v) = data.vbank().get(vn).filter(|v| v.get_size() == size) else { return false };
     let Some(def) = result_definition(data, vn, true).and_then(|d| data.obank().get(d)) else { return false };
-    if !def.is_indirect_creation() {
-        return false;
-    }
-    let Some(iop) = def.get_in(1).and_then(|i| data.vbank().get(i)) else { return false };
-    let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+    // Heritage keeps a value it joins in a temporary.
+    let call = if def.code() == OpCode::CPUI_PIECE {
+        joined_result(data, def, addr, size)
+    } else {
+        (v.get_addr() == addr).then(|| creating_call(data, def)).flatten()
+    };
+    let Some(call) = call else { return false };
     data.kuna_passthrough_claims()
         .iter()
         .any(|c| c.addr == *addr && c.size == size && c.ret_owners.contains(&call))
+}
+
+/// The call whose INDIRECT creation `def` is.
+fn creating_call(data: &Funcdata, def: &crate::op::PcodeOp) -> Option<OpId> {
+    let iop = def.is_indirect_creation().then(|| def.get_in(1))??;
+    Some(OpId::from(slotmap::KeyData::from_ffi(data.vbank().get(iop)?.get_offset())))
+}
+
+/// The call that left both halves of `[addr, addr+size)`, which `piece` joins in
+/// the register's own order.
+///
+/// Hexagon returns up to eight bytes in the register `R1R0`, whose halves carry the
+/// first two arguments. Where the call also reads `R0` and `R1`, heritage splits the
+/// range, and the RETURN reads the call's result as a concatenation.
+fn joined_result(data: &Funcdata, piece: &crate::op::PcodeOp, addr: &Address, size: int4) -> Option<OpId> {
+    let (high, low) = (data.vbank().get(piece.get_in(0)?)?, data.vbank().get(piece.get_in(1)?)?);
+    let (first, second) = if addr.get_space()?.is_big_endian() { (high, low) } else { (low, high) };
+    let adjacent = first.get_addr() == addr
+        && *second.get_addr() == addr + first.get_size() as i64
+        && first.get_size() + second.get_size() == size;
+    let call = |v: &crate::varnode::Varnode| creating_call(data, data.obank().get(v.get_def()?)?);
+    let made = call(first).filter(|_| adjacent)?;
+    (call(second) == Some(made)).then_some(made)
 }
 
 /// The operation producing a return trial, through incidental self-copies.

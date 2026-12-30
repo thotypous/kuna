@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!--
+    passthrough: a tail call that returns eight bytes. Hexagon returns them in R1R0, whose
+    halves also carry the first two arguments, so heritage splits that register where the
+    tail call reads R0 and R1. The RETURN then reads the two halves joined in a temporary,
+    which was not accepted as the callee's result: `void p_up(...)` with `up(a0,a1);`.
+
+    clang 21.1.8 -O2 -mv60, bytes verbatim:
+
+        N long long up(int a,int b){asm volatile("":::"memory");return (long long)a*b;}
+        N int low(int a,int b){asm volatile("":::"memory");return a*b;}
+        long long p_up(int x,int y){return up(x,y);}
+        int p_low(int x,int y){return low(x,y);}
+        long long use(int x,int y){return p_up(x,y)+1;}
+
+    with N = __attribute__((noinline)). `p_low` is the control: a four-byte result was
+    returned before.
+
+    Stage / sub-stage: P4 "return-recovery" (passthrough's returns_tail_result). A strict
+    correctness fix with no option: one pass pins the fixed output.
+-->
+<bytechunk space="ram" offset="0x200c0" readonly="true">
+004001e500c09f520040007f00c0007f004001ed00c09f520040007f00c0007f
+f0ffff590040007f0040007f00c0007ff0ffff590040007f0040007f00c0007f
+e07fff5b00c09da002e0007ce04200d31ec01e960040007f0040007f00c0007f
+</bytechunk>
+<symbol space="ram" offset="0x200c0" name="up"/>
+<symbol space="ram" offset="0x200d0" name="low"/>
+<symbol space="ram" offset="0x200e0" name="p_up"/>
+<symbol space="ram" offset="0x200f0" name="p_low"/>
+<symbol space="ram" offset="0x20100" name="use"/>
+</binaryimage>
+<script>
+  <com>lo fu p_up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu p_low</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="pair result #1: p_up returns the eight bytes of up" min="1" max="1">^  return up\(a0,a1\); // tail-call$</stringmatch>
+<stringmatch name="pair result #2: p_low returns the four bytes of low" min="1" max="1">^  return low\(a0,a1\); // tail-call$</stringmatch>
+<stringmatch name="pair result #3: neither wrapper is void" min="0" max="0">^void </stringmatch>
+</decompilertest>

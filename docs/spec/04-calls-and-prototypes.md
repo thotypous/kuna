@@ -9654,6 +9654,11 @@ callee's locked output the same way (`return strlen(s);`) was measured at 43 of
 54 and is not done: a `void` wrapper ending in `putc` or `clock_gettime` is the
 common shape there.
 
+Hexagon returns eight bytes in one register, `R1R0`, whose halves carry the first two
+arguments. A tail call that also reads R0 and R1 makes heritage split it, and the RETURN
+reads both halves joined in a temporary (`joined_result`). It is the callee's result when
+one call created both halves and they are joined in the register's own order.
+
 A return the callee's recovery put in a register pair (x86-64 `rdx:rax`, i386
 `edx:eax`, ARM `r1:r0`) is stated as a join, and is claimed register by
 register: every register of the pair must be one the function never touches,
